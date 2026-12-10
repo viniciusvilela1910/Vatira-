@@ -1,0 +1,6 @@
+{
+  "name": "VATIRA",
+  "description": "Plataforma pessoal de inteligência financeira, organização, produtividade e inteligência artificial para Vinícius Vilela.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
