@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Download, Pencil, RotateCcw, Shield, Trash2, Upload } from 'lucide-react';
 import { CustomizeValuesModal } from '../components/CustomizeValuesModal';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useVatira } from '../context/VatiraContext';
 import { createInitialVatiraState } from '../data/defaultData';
 import type { AiPersonality, UserSettings } from '../types/vatira';
@@ -175,14 +176,17 @@ export const ConfiguracoesPage: React.FC = () => {
                   Edite manualmente os valores financeiros exibidos no início
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setCustomizeValuesOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4DFD8] dark:border-[#2A3A32] text-xs font-medium hover:border-[#078A5B] hover:text-[#078A5B] dark:hover:text-[#36C98A] whitespace-nowrap shrink-0"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                Personalizar valores
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <PWAInstallButton />
+                <button
+                  type="button"
+                  onClick={() => setCustomizeValuesOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D4DFD8] dark:border-[#2A3A32] text-xs font-medium hover:border-[#078A5B] hover:text-[#078A5B] dark:hover:text-[#36C98A] whitespace-nowrap shrink-0"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Personalizar valores
+                </button>
+              </div>
             </div>
           </div>
         </div>

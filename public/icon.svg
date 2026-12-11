@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0D1512" />
+  <rect x="32" y="32" width="448" height="448" rx="92" fill="#19231E" />
+  <defs>
+    <linearGradient id="vatira-grad" x1="256" y1="130" x2="256" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#36C98A" />
+      <stop offset="100%" stop-color="#078A5B" />
+    </linearGradient>
+  </defs>
+  <path
+    d="M142 152L256 372L370 152"
+    stroke="url(#vatira-grad)"
+    stroke-width="46"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

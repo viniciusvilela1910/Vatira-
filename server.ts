@@ -243,11 +243,18 @@ ${JSON.stringify(contextSnapshot ?? {}).slice(0, 20000)}`;
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.get('/', (_req, res) => {
+      res.redirect('/Vatira-/');
+    });
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
+      app.use('/Vatira-', express.static(distPath));
       app.use(express.static(distPath));
+      app.get('/', (_req, res) => {
+        res.redirect('/Vatira-/');
+      });
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distPath, 'index.html'));
       });
