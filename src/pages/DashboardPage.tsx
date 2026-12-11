@@ -14,6 +14,9 @@ import {
 import { SimpleBarChart } from '../components/Charts';
 import { CustomizeValuesModal } from '../components/CustomizeValuesModal';
 import { useVatira } from '../context/VatiraContext';
+import { checkServerHasGeminiKey } from '../utils/aiRouter';
+import { generateSummaryWithOptionalKey, getOptionalGeminiKey } from '../utils/clientGemini';
+import { generateLocalSummary } from '../utils/localAiEngine';
 import {
   computeGoalMetrics,
   formatBRL,
@@ -48,33 +51,48 @@ export const DashboardPage: React.FC = () => {
   const generateDashboardAiSummary = async () => {
     setAiLoading(true);
     setAiError(null);
+    const scope = 'Resumo diário inteligente do painel inicial';
+    const contextSnapshot = {
+      financeiro: computedFinance,
+      metasAtivas: activeGoals.map((g) => ({
+        nome: g.name,
+        atual: g.currentAmount,
+        alvo: g.targetAmount,
+        mensalPlanejado: g.monthlyPlanned,
+      })),
+      tarefasPendentes: pendingTasks.length,
+      habitosHoje: `${habitsDoneToday}/${state.habits.length}`,
+      projetosEmAndamento: state.projects.filter((p) => p.status === 'em_andamento').length,
+    };
+
     try {
-      const res = await fetch('/api/ai/summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scope: 'Resumo diário inteligente do painel inicial',
-          contextSnapshot: {
-            financeiro: computedFinance,
-            metasAtivas: activeGoals.map((g) => ({
-              nome: g.name,
-              atual: g.currentAmount,
-              alvo: g.targetAmount,
-              mensalPlanejado: g.monthlyPlanned,
-            })),
-            tarefasPendentes: pendingTasks.length,
-            habitosHoje: `${habitsDoneToday}/${state.habits.length}`,
-            projetosEmAndamento: state.projects.filter((p) => p.status === 'em_andamento').length,
-          },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Falha ao consultar VATIRA IA.');
+      const optionalKey = getOptionalGeminiKey();
+      if (optionalKey) {
+        const text = await generateSummaryWithOptionalKey(optionalKey, scope, contextSnapshot);
+        if (text.trim()) {
+          setAiSummary(text);
+          return;
+        }
       }
-      setAiSummary(data.summary);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Não foi possível gerar o resumo.');
+
+      if (await checkServerHasGeminiKey()) {
+        const res = await fetch('/api/ai/summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope, contextSnapshot }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.summary) {
+            setAiSummary(data.summary);
+            return;
+          }
+        }
+      }
+
+      setAiSummary(generateLocalSummary(scope, state, computedFinance));
+    } catch {
+      setAiSummary(generateLocalSummary(scope, state, computedFinance));
     } finally {
       setAiLoading(false);
     }

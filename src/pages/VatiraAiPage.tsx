@@ -5,7 +5,10 @@ import {
   AudioLines,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   Image as ImageIcon,
+  KeyRound,
   Mic,
   MicOff,
   MoreVertical,
@@ -33,6 +36,13 @@ import type {
   AiPendingAction,
   AiPersonality,
 } from '../types/vatira';
+import { checkServerHasGeminiKey } from '../utils/aiRouter';
+import {
+  getOptionalGeminiKey,
+  saveOptionalGeminiKey,
+  streamWithOptionalGeminiKey,
+} from '../utils/clientGemini';
+import { generateLocalAiReply } from '../utils/localAiEngine';
 import { formatDateTimeBR, uid } from '../utils/formatters';
 
 function parsePendingActions(text: string): AiPendingAction[] {
@@ -91,6 +101,10 @@ export const VatiraAiPage: React.FC = () => {
   const [listening, setListening] = useState(false);
   const [voiceAutoRead, setVoiceAutoRead] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [optionalApiKey, setOptionalApiKey] = useState(() => getOptionalGeminiKey());
+  const [apiKeyDraft, setApiKeyDraft] = useState(() => getOptionalGeminiKey());
+  const [showApiKeyValue, setShowApiKeyValue] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -350,6 +364,24 @@ export const VatiraAiPage: React.FC = () => {
     setStreamingText({ convId, msgId: assistantMsgId, text: '' });
 
     let accumulated = '';
+    const streamLocalReply = async (fullText: string) => {
+      const tokens = fullText.match(/\S+\s*/g) ?? [fullText];
+      const step = Math.max(2, Math.ceil(tokens.length / 26));
+      for (let i = 0; i < tokens.length; i += step) {
+        if (controller.signal.aborted) break;
+        accumulated += tokens.slice(i, i + step).join('');
+        setStreamingText({ convId, msgId: assistantMsgId, text: accumulated });
+        await new Promise((resolve) => setTimeout(resolve, 14));
+      }
+      if (!controller.signal.aborted && accumulated.length < fullText.length) {
+        accumulated = fullText;
+        setStreamingText({ convId, msgId: assistantMsgId, text: accumulated });
+      }
+    };
+
+    const lastUserPrompt =
+      [...historyForRequest].reverse().find((m) => m.role === 'user')?.content ?? '';
+
     try {
       const contextSnapshot = state.settings.aiPersonality.allowDataContext
         ? {
@@ -369,53 +401,81 @@ export const VatiraAiPage: React.FC = () => {
           }
         : null;
 
-      const response = await fetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          messages: historyForRequest,
-          personality: state.settings.aiPersonality,
-          allowContext: state.settings.aiPersonality.allowDataContext,
-          contextSnapshot,
-        }),
-      });
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({ error: 'Erro no servidor' }));
-        throw new Error(errData.error || `Erro HTTP ${response.status}`);
-      }
-
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error('Stream de resposta indisponível.');
-
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
-
-        for (const ev of events) {
-          const line = ev.trim();
-          if (!line.startsWith('data:')) continue;
-          const jsonStr = line.slice(5).trim();
-          if (!jsonStr) continue;
-          const payload = JSON.parse(jsonStr) as { text?: string; error?: string; done?: boolean };
-          if (payload.error) throw new Error(payload.error);
-          if (payload.text) {
-            accumulated += payload.text;
-            setStreamingText({ convId, msgId: assistantMsgId, text: accumulated });
-          }
+      // 1. Se o usuário colou uma chave Gemini própria (Opcional), usa diretamente no navegador
+      const customKey = optionalApiKey.trim();
+      if (customKey) {
+        try {
+          accumulated = await streamWithOptionalGeminiKey({
+            apiKey: customKey,
+            messages: historyForRequest,
+            personality: state.settings.aiPersonality,
+            allowContext: state.settings.aiPersonality.allowDataContext,
+            contextSnapshot,
+            signal: controller.signal,
+            onChunk: (acc) => setStreamingText({ convId, msgId: assistantMsgId, text: acc }),
+          });
+          if (accumulated.trim()) return;
+        } catch {
+          if (controller.signal.aborted) return;
+          const localFallback = generateLocalAiReply(lastUserPrompt, state, computedFinance);
+          await streamLocalReply(
+            `> *Não foi possível usar a chave API opcional informada; respondi automaticamente com o motor local do VATIRA.*\n\n${localFallback}`
+          );
+          return;
         }
       }
+
+      // 2. Se houver servidor Express ativo com GEMINI_API_KEY configurada, usa /api/ai/chat
+      const serverReady = await checkServerHasGeminiKey();
+      if (serverReady) {
+        const response = await fetch('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            messages: historyForRequest,
+            personality: state.settings.aiPersonality,
+            allowContext: state.settings.aiPersonality.allowDataContext,
+            contextSnapshot,
+          }),
+        });
+
+        if (response.ok && response.body) {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const events = buffer.split('\n\n');
+            buffer = events.pop() || '';
+
+            for (const ev of events) {
+              const line = ev.trim();
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr) continue;
+              const payload = JSON.parse(jsonStr) as { text?: string; error?: string; done?: boolean };
+              if (payload.error) throw new Error(payload.error);
+              if (payload.text) {
+                accumulated += payload.text;
+                setStreamingText({ convId, msgId: assistantMsgId, text: accumulated });
+              }
+            }
+          }
+          if (accumulated.trim()) return;
+        }
+      }
+
+      // 3. Modo principal automático (100% local no navegador, sem depender de servidor externo)
+      const localReply = generateLocalAiReply(lastUserPrompt, state, computedFinance);
+      await streamLocalReply(localReply);
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
-        const msg = err instanceof Error ? err.message : 'Erro ao conversar com a VATIRA IA.';
-        setErrorMsg(msg);
+        const localReply = generateLocalAiReply(lastUserPrompt, state, computedFinance);
+        await streamLocalReply(localReply);
       }
     } finally {
       if (accumulated.trim()) {
@@ -759,8 +819,30 @@ export const VatiraAiPage: React.FC = () => {
             </button>
           </div>
 
-          {/* Direita: Cápsula flutuante [Nova conversa | Mais opções] */}
-          <div className="pointer-events-auto relative">
+          {/* Direita: Botão discreto Chave API (Opcional) + Cápsula flutuante [Nova conversa | Mais opções] */}
+          <div className="pointer-events-auto relative flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTopMenuOpen(false);
+                setApiKeyDraft(optionalApiKey);
+                setApiKeyModalOpen(true);
+              }}
+              className={`h-10 px-3 rounded-full backdrop-blur-md border shadow-md inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                optionalApiKey
+                  ? 'bg-[#078A5B]/15 border-[#078A5B]/50 text-[#078A5B] dark:text-[#36C98A]'
+                  : 'bg-white/90 dark:bg-[#19231E]/90 border-[#D4DFD8] dark:border-[#2A3A32] text-[#455A4F] dark:text-[#93A89C] hover:border-[#078A5B] hover:text-[#111A15] dark:hover:text-[#E8F0EB]'
+              }`}
+              title="Configurar chave Gemini opcional"
+              aria-label="Chave API (Opcional)"
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Chave API</span>
+              <span className="hidden sm:inline">
+                {optionalApiKey ? 'Chave API ativa' : 'Chave API (Opcional)'}
+              </span>
+            </button>
+
             <div className="flex items-center rounded-full bg-white/90 dark:bg-[#19231E]/90 backdrop-blur-md border border-[#D4DFD8] dark:border-[#2A3A32] shadow-md p-1">
               <button
                 type="button"
@@ -921,9 +1003,9 @@ export const VatiraAiPage: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
                   {[
                     'Analise meu orçamento atual e me ajude a decidir prioridades deste mês.',
-                    'Crie um plano de estudos de TypeScript e IA para 4 semanas em tabela.',
-                    'Compare prós e contras de comprar à vista vs. parcelado com um gráfico.',
-                    'Sugira uma nova meta de reserva mensal e peça minha confirmação.',
+                    'Quanto devo guardar por mês e por semana para minhas metas?',
+                    'Como economizar minha mesada e praticar gastos conscientes?',
+                    'Me dê ideias seguras de renda extra para jovens com apoio dos pais.',
                   ].map((prompt) => (
                     <button
                       key={prompt}
@@ -1273,6 +1355,104 @@ export const VatiraAiPage: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Modal discreto de Chave API (Opcional) */}
+      {apiKeyModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setApiKeyModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#D4DFD8] dark:border-[#25332C] bg-white dark:bg-[#19231E] shadow-2xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-[#111A15] dark:text-[#E8F0EB]">
+                  Chave API Gemini (Opcional)
+                </h2>
+                <p className="text-xs text-[#60756A] dark:text-[#93A89C] mt-1 leading-relaxed">
+                  A VATIRA IA já funciona 100% localmente no navegador analisando suas metas, saldos, receitas e despesas. Se desejar, cole sua própria chave do Gemini (salva apenas neste navegador).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApiKeyModalOpen(false)}
+                className="p-1.5 rounded-lg text-[#60756A] dark:text-[#93A89C] hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-[#111A15] dark:text-[#E8F0EB]">
+                Sua chave API do Gemini (opcional)
+              </label>
+              <div className="relative">
+                <input
+                  type={showApiKeyValue ? 'text' : 'password'}
+                  value={apiKeyDraft}
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  placeholder="Cole sua chave aqui ou deixe em branco para modo local"
+                  className="w-full pl-3 pr-10 py-2.5 rounded-xl border border-[#D4DFD8] dark:border-[#2A3A32] bg-[#F8FBF9] dark:bg-[#111915] text-xs font-mono-num text-[#111A15] dark:text-[#E8F0EB] focus:outline-none focus:border-[#078A5B]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKeyValue((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#60756A] dark:text-[#93A89C]"
+                  aria-label="Mostrar ou ocultar chave"
+                >
+                  {showApiKeyValue ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <div className="text-[11px] text-[#60756A] dark:text-[#93A89C]">
+                Modo atual: {optionalApiKey ? 'Chave Gemini própria ativa' : 'Motor local VATIRA (100% no navegador)'}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5ECE7] dark:border-[#24332C]">
+              {optionalApiKey ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveOptionalGeminiKey('');
+                    setOptionalApiKey('');
+                    setApiKeyDraft('');
+                    setApiKeyModalOpen(false);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-[#D4DFD8] dark:border-[#2A3A32] text-xs font-medium text-[#455A4F] dark:text-[#C5D4CB] hover:bg-black/5 dark:hover:bg-white/5"
+                >
+                  Usar modo local
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setApiKeyModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl border border-[#D4DFD8] dark:border-[#2A3A32] text-xs font-medium text-[#455A4F] dark:text-[#C5D4CB]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const clean = apiKeyDraft.trim();
+                    saveOptionalGeminiKey(clean);
+                    setOptionalApiKey(clean);
+                    setApiKeyModalOpen(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#078A5B] hover:bg-[#06754D] text-white text-xs font-medium"
+                >
+                  Salvar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

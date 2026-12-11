@@ -2,6 +2,9 @@ import React, { useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, Sparkles } from 'lucide-react';
 import { SimpleBarChart, SimpleLineChart } from '../components/Charts';
 import { useVatira } from '../context/VatiraContext';
+import { checkServerHasGeminiKey } from '../utils/aiRouter';
+import { generateSummaryWithOptionalKey, getOptionalGeminiKey } from '../utils/clientGemini';
+import { generateLocalSummary } from '../utils/localAiEngine';
 import {
   computeGoalMetrics,
   exportCSV,
@@ -127,24 +130,47 @@ export const RelatoriosPage: React.FC = () => {
   const generateReportAi = async () => {
     setAiLoading(true);
     setAiError(null);
+    const contextSnapshot = {
+      periodo: period,
+      dominio: domain,
+      indicadores: reportData.metrics,
+    };
+
     try {
-      const res = await fetch('/api/ai/summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scope: reportData.title,
-          contextSnapshot: {
-            periodo: period,
-            dominio: domain,
-            indicadores: reportData.metrics,
-          },
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao gerar resumo.');
-      setAiSummary(data.summary);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Erro ao conectar com VATIRA IA.');
+      const optionalKey = getOptionalGeminiKey();
+      if (optionalKey) {
+        const text = await generateSummaryWithOptionalKey(
+          optionalKey,
+          reportData.title,
+          contextSnapshot
+        );
+        if (text.trim()) {
+          setAiSummary(text);
+          return;
+        }
+      }
+
+      if (await checkServerHasGeminiKey()) {
+        const res = await fetch('/api/ai/summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scope: reportData.title,
+            contextSnapshot,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.summary) {
+            setAiSummary(data.summary);
+            return;
+          }
+        }
+      }
+
+      setAiSummary(generateLocalSummary(reportData.title, state, computedFinance));
+    } catch {
+      setAiSummary(generateLocalSummary(reportData.title, state, computedFinance));
     } finally {
       setAiLoading(false);
     }
